@@ -105,51 +105,12 @@ if SERVER then
             v:Rotate(Angle(0, 90, 0))   -- "world-like" (x forward, y left, z up) -> raw sensor space, as the converter expects
             raw[SENSORBONE[ORDER[i]]] = v
         end
-        -- optional: 4 knuckle points (left pinky/index, right pinky/index) for the hands' twist -> slots 30..33
-        if net.ReadBool() then
-            for i = 0, 3 do
-                local v = net.ReadVector()
-                if v:LengthSqr() > 100 or v.x ~= v.x or v.y ~= v.y or v.z ~= v.z then return end
-                v.x = v.x + 2
-                v:Rotate(Angle(0, 90, 0))
-                raw[30 + i] = v
-            end
-        end
         local st = prev or { count = 0, total = 0 }
-        st.t, st.last = CurTime(), now
-        -- the newest packet is a target; a per-tick filter below glides to it so the motion is smooth
-        -- even though packets arrive at ~30/s and the server ticks faster
-        st.target = raw
-        if not st.raw then
-            st.raw = {}
-            for k, v in pairs(raw) do st.raw[k] = Vector(v) end
-        end
+        st.t, st.raw, st.last = CurTime(), raw, now
         st.count = st.count + 1
         st.total = st.total + 1
         state[ply] = st
         if not prev then print("[GMMT] Receiving webcam body data from " .. ply:Nick()) end
-    end)
-
-    local followCv = CreateConVar("gmmt_body_follow", "30", FCVAR_ARCHIVE,
-        "How fast the webcam skeleton follows the newest data (higher = quicker but jerkier, 0 = no filtering)")
-    hook.Add("Think", "GMMTBodyFollow", function()
-        local rate = followCv:GetFloat()
-        local k = rate > 0 and (1 - math.exp(-FrameTime() * rate)) or 1
-        for _, st in pairs(state) do
-            local tg, cur = st.target, st.raw
-            if tg and cur then
-                for b, v in pairs(tg) do
-                    local c = cur[b]
-                    if c then
-                        c.x = c.x + (v.x - c.x) * k
-                        c.y = c.y + (v.y - c.y) * k
-                        c.z = c.z + (v.z - c.z) * k
-                    else
-                        cur[b] = Vector(v)
-                    end
-                end
-            end
-        end
     end)
 
     -- tell each webcam player how many packets arrived (so the client can show "server receiving")
@@ -331,15 +292,6 @@ hook.Add("Think", "GMMTBodyBridge", function()
         for i = 1, #ORDER do
             local p = j[i]
             net.WriteVector(Vector(p[1] or 0, p[2] or 0, p[3] or 0))
-        end
-        local ex = data.extra
-        local hasEx = istable(ex) and #ex >= 4
-        net.WriteBool(hasEx)
-        if hasEx then
-            for i = 1, 4 do
-                local p = ex[i]
-                net.WriteVector(Vector(p[1] or 0, p[2] or 0, p[3] or 0))
-            end
         end
         net.SendToServer()
     end)

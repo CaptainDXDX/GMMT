@@ -272,7 +272,6 @@ if SERVER then
     CreateConVar("kinect_converter_smooth", "0.5", FCVAR_ARCHIVE, "Joint smoothing 0 (none) to 0.95 (heavy)")
     CreateConVar("kinect_converter_yaw_offset", "0", FCVAR_ARCHIVE, "Added to the facing direction; use 180 if the ragdoll faces away from you")
     CreateConVar("kinect_converter_hand_bend", "1", FCVAR_ARCHIVE, "How much the hands follow the wrist bend the Kinect sees (0 = hands just follow the forearm)")
-    CreateConVar("kinect_converter_hand_roll", "1", FCVAR_ARCHIVE, "How much the hands twist like yours (needs a source that sees the hands, e.g. the GMMT webcam tracker; 0 = off)")
     CreateConVar("kinect_converter_extras_mode", "2", FCVAR_ARCHIVE, "What happens to accessory bodies (tie, coat...): 2 = they ragdoll freely (physics), 1 = glued to the nearest driven body, 0 = ordinary bone following")
     CreateConVar("kinect_converter_pin_extras", "1", FCVAR_ARCHIVE, "1 = glue accessory bodies (ties, coats, scarves, hair...) rigidly to the nearest Kinect-driven body")
     CreateConVar("kinect_converter_autoground", "1", FCVAR_ARCHIVE, "1 = when control starts, lift the ragdoll if the pose would put it into the floor")
@@ -328,36 +327,6 @@ local function WristBend(frame, forearmDir, handDir, gain)
     deg = math.Clamp(deg, 0, 75)
     local a = Angle(frame.p, frame.y, frame.r)
     a:RotateAroundAxis(axis / sinA, deg)
-    return a
-end
-
--- Hand roll (twist about the forearm). Some sources (the GMMT webcam tracker) also give the two knuckles
--- across the palm: pinky side and index side. The angle of that line, measured around the hand's own
--- direction, minus where it was when control started, is applied as an extra twist. A real Kinect gives
--- nothing for these, so nothing changes for it.
-local function HandRoll(st, frame, pinky, index, key, gain)
-    if not frame or not pinky or not index then return frame end
-    if pinky:LengthSqr() < 1e-6 or index:LengthSqr() < 1e-6 then return frame end
-    local across = index - pinky
-    local hf = frame:Forward()
-    across = across - hf * across:Dot(hf)
-    if across:LengthSqr() < 1e-5 then return frame end -- knuckles under ~3 cm apart as seen along the hand: not usable
-    across:Normalize()
-    local up = frame:Up()
-    local phi = math.deg(math.atan2(hf:Dot(up:Cross(across)), up:Dot(across)))
-    st.rollCur = st.rollCur or {}
-    st.rollBase = st.rollBase or {}
-    local cur = st.rollCur[key]
-    if not cur then
-        st.rollCur[key] = phi
-        st.rollBase[key] = phi -- hands start relaxed: this is "no twist"
-        return frame
-    end
-    cur = cur + math.AngleDifference(phi, cur) * 0.6
-    st.rollCur[key] = cur
-    local d = math.Clamp(math.AngleDifference(cur, st.rollBase[key]) * gain, -150, 150)
-    local a = Angle(frame.p, frame.y, frame.r)
-    a:RotateAroundAxis(hf, d)
     return a
 end
 
@@ -715,18 +684,6 @@ if SERVER then
             v:Rotate(rot)
             st.J[i] = v
         end
-        -- optional hand-roll points (slots 30-33: left pinky/index knuckle, right pinky/index knuckle)
-        st.Jx = st.Jx or {}
-        for i = 30, 33 do
-            local okx, vx = pcall(st.source, i)
-            local v = okx and vx and Vector(vx) or nil
-            if v and v:LengthSqr() > 1e-6 then
-                v:Rotate(rot)
-                st.Jx[i] = v
-            else
-                st.Jx[i] = nil
-            end
-        end
         return true
     end
 
@@ -740,12 +697,6 @@ if SERVER then
         P.HANDBEND = bendCv and bendCv:GetFloat() or 0
         local live = CalFrames(P)
         if not live then return nil end
-        local rollCv = GetConVar("kinect_converter_hand_roll")
-        local rollGain = rollCv and rollCv:GetFloat() or 0
-        if rollGain > 0 and st.Jx then
-            live.LHND = HandRoll(st, live.LHND, st.Jx[30], st.Jx[31], "L", rollGain)
-            live.RHND = HandRoll(st, live.RHND, st.Jx[32], st.Jx[33], "R", rollGain)
-        end
 
         local pelvis = M.R.PLVS
         local scale = st.curScale
@@ -907,14 +858,6 @@ if SERVER then
     end
 
     hook.Add("EntityRemoved", "KinectRetargetCleanup", function(e) RT.active[e] = nil end)
-
-    -- Hands drifted? Hold your hands relaxed and run this: that pose becomes "no twist" again.
-    concommand.Add("kinect_converter_hand_recenter", function(ply)
-        for _, st in pairs(RT.active) do
-            if st.ply == ply then st.rollCur, st.rollBase = nil, nil end   -- only your own ragdolls
-        end
-        if IsValid(ply) then ply:ChatPrint("[Kinect Skeleton] Hand twist recentred - hold your hands relaxed.") end
-    end)
 
     concommand.Add("kinect_converter_stop", function(ply)
         for e in pairs(RT.active) do RT.Stop(e) end
